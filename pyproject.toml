@@ -10,6 +10,9 @@ dependencies = [
     "sqlparse>=0.4.4",
 ]
 
+[project.scripts]
+oracle-mcp-server = "main:main"
+
 [project.optional-dependencies]
 dev = [
     "black",
@@ -26,6 +29,12 @@ line-length = 88
 [tool.mypy]
 python_version = "3.12"
 strict = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["db_context*"]
+[tool.setuptools]
+py-modules = ["main"]
 
 [build-system]
 requires = ["setuptools>=61.0"]
