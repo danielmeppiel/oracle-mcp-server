@@ -1,6 +1,6 @@
 [project]
 name = "oracle-mcp-server"
-version = "0.1.5"
+version = "0.1.7"
 description = "MCP server for Oracle database schema context retrieval"
 requires-python = ">=3.12"
 dependencies = [
@@ -19,6 +19,12 @@ dev = [
     "pytest-asyncio>=0.23.0"
 ]
 
+[project.scripts]
+oracle-mcp-server = "oracle_mcp_server.server:main"
+
+[tool.setuptools.packages.find]
+include = ["db_context*", "oracle_mcp_server*"]
+
 [tool.ruff]
 select = ["E", "F", "I"]
 line-length = 88
@@ -30,3 +36,5 @@ strict = true
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
+
+
