@@ -1,5 +1,6 @@
 from mcp.server.fastmcp import FastMCP, Context
 from mcp.server.fastmcp.exceptions import ToolError
+import asyncio
 import json
 import os
 import sys
@@ -12,6 +13,7 @@ import uuid  # retained for potential future use elsewhere
 import oracledb
 
 from db_context import DatabaseContext
+from db_context.client_mode import choose_thick_mode
 from db_context.utils import wrap_untrusted
 from db_context.schema.formatter import format_sql_query_result, format_as_json
 from db_context.models import TableInfo
@@ -22,9 +24,8 @@ load_dotenv()
 ORACLE_CONNECTION_STRING = os.getenv('ORACLE_CONNECTION_STRING')
 TARGET_SCHEMA = os.getenv('TARGET_SCHEMA')  # Optional schema override
 CACHE_DIR = os.getenv('CACHE_DIR', '.cache')
-USE_THICK_MODE = os.getenv('THICK_MODE', '').lower() in ('true', '1', 'yes')  # Convert string to boolean
 READ_ONLY_MODE = os.getenv('READ_ONLY_MODE', 'true').lower() not in ('false', '0', 'no')
-ORACLE_CLIENT_LIB_DIR = os.getenv('ORACLE_CLIENT_LIB_DIR', None)
+ORACLE_CLIENT_LIB_DIR = os.getenv('ORACLE_CLIENT_LIB_DIR', None)  # Oracle Client outside the system library path
 OUTPUT_FORMAT = os.getenv('OUTPUT_FORMAT', 'markdown').lower()  # Output format: 'markdown' or 'json'
 DISABLE_UNTRUSTED_WRAPPING = os.getenv('DISABLE_UNTRUSTED_WRAPPING', '').lower() in ('true', '1', 'yes')  # Disable untrusted data wrapping for raw output
 
@@ -47,13 +48,19 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[DatabaseContext]:
     
     cache_dir = Path(CACHE_DIR)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    
+
+    # Thin mode unless the server demands native network encryption (see
+    # db_context/client_mode.py). The probe login blocks, hence the thread.
+    use_thick_mode = await asyncio.to_thread(
+        choose_thick_mode, connection_string, cache_dir, ORACLE_CLIENT_LIB_DIR
+    )
+    print(f"python-oracledb {'thick' if use_thick_mode else 'thin'} mode", file=sys.stderr)
+
     db_context = DatabaseContext(
         connection_string=connection_string,
         cache_path=cache_dir / 'schema_cache.json',
         target_schema=TARGET_SCHEMA,
-        use_thick_mode=USE_THICK_MODE,  # Pass the thick mode setting
-        lib_dir=ORACLE_CLIENT_LIB_DIR,
+        use_thick_mode=use_thick_mode,
         read_only=READ_ONLY_MODE
     )
     

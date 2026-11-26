@@ -31,14 +31,14 @@ def _exact_output_type_handler(cursor, metadata):
     return None
 
 class DatabaseConnector:
-    def __init__(self, connection_string: str, target_schema: Optional[str] = None, use_thick_mode: bool = False, lib_dir: Optional[str] = None, read_only: bool = True):
+    def __init__(self, connection_string: str, target_schema: Optional[str] = None, use_thick_mode: bool = False, read_only: bool = True):
         """Create a new connector.
 
         Args:
             connection_string: Oracle connection string
             target_schema: Optional schema override
-            use_thick_mode: Whether to use thick mode for Oracle client
-            lib_dir: Optional Oracle client library directory
+            use_thick_mode: Whether the process runs python-oracledb in Thick
+                mode (client_mode.choose_thick_mode has loaded the Oracle Client)
             read_only: When True (default) all write operations will be blocked.
         """
         self.connection_string = connection_string
@@ -48,18 +48,6 @@ class DatabaseConnector:
         self.read_only = read_only
         self._pool = None
         self._pool_lock = asyncio.Lock()
-        
-        if self.thick_mode:
-            try:
-                if lib_dir:
-                    oracledb.init_oracle_client(lib_dir=lib_dir)
-                else:
-                    oracledb.init_oracle_client()
-                print("Oracle Client initialized in thick mode", file=sys.stderr)
-            except Exception as e:
-                print(f"Warning: Could not initialize Oracle Client: {e}", file=sys.stderr)
-                print("Falling back to thin mode", file=sys.stderr)
-                self.thick_mode = False
 
     async def initialize_pool(self):
         """Initialize the connection pool"""
@@ -886,7 +874,7 @@ class DatabaseConnector:
             
             # First create an explain plan
             plan_statement = f"EXPLAIN PLAN FOR {query}"
-            await cursor.execute(plan_statement)
+            await self._execute_cursor_no_fetch(cursor, plan_statement)
             
             # Then retrieve the execution plan with cost and cardinality information
             plan_rows = await self._execute_cursor_fetch(cursor, """
