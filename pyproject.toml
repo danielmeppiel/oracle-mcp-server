@@ -4,11 +4,14 @@ version = "0.1.5"
 description = "MCP server for Oracle database schema context retrieval"
 requires-python = ">=3.12"
 dependencies = [
-    "mcp>=1.2.1",
+    "mcp>=1.28.1,<2",
     "oracledb>=2.0.0",
     "python-dotenv>=1.0.0",
-    "sqlparse>=0.4.4",
+    "sqlparse>=0.6.0",
 ]
+
+[project.scripts]
+oracle-mcp-server = "main:main"
 
 [project.optional-dependencies]
 dev = [
@@ -26,6 +29,12 @@ line-length = 88
 [tool.mypy]
 python_version = "3.12"
 strict = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["db_context*"]
+[tool.setuptools]
+py-modules = ["main"]
 
 [build-system]
 requires = ["setuptools>=61.0"]

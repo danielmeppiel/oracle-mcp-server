@@ -95,16 +95,13 @@ MCP Oracle DB Context 服务器解决了在处理超大型 Oracle 数据库时�
                    "TARGET_SCHEMA",
                    "-e",
                    "CACHE_DIR",
-                   "-e",
-                   "THICK_MODE",
                    "dmeppiel/oracle-mcp-server"
                ],
                "env": {
                   "ORACLE_CONNECTION_STRING":"<db-username>/${input:db-password}@<host>:1521/<service-name>",
                   "TARGET_SCHEMA":"",
                   "CACHE_DIR":".cache",
-                  "THICK_MODE":"",  // 可选：设置为 "1" 以启用 thick 模式
-                  "ORACLE_CLIENT_LIB_DIR":"" // 可选：如果使用 thick 模式并且想要设置非默认的客户端库目录
+                  "ORACLE_CLIENT_LIB_DIR":"" // 可选：Oracle Client 库不在系统库路径中时的目录（见 Thick 模式）
                }
            }
        }
@@ -113,8 +110,6 @@ MCP Oracle DB Context 服务器解决了在处理超大型 Oracle 数据库时�
 
    使用 Docker（推荐方式）：
    - 所有依赖项都包含在容器中
-   - 如需启用 thick 模式，在环境变量中设置 `THICK_MODE=1`
-   - 如果使用 `THICK_MODE`，可以通过 `ORACLE_CLIENT_LIB_DIR` 来设置 Oracle 客户端库的安装路径（如果与默认位置不同）
 
 #### 选项 2：使用 UV（本地安装）
    
@@ -178,8 +173,7 @@ MCP Oracle DB Context 服务器解决了在处理超大型 Oracle 数据库时�
                      "ORACLE_CONNECTION_STRING":"<db-username>/${input:db-password}@<host>:1521/<service-name>",
                      "TARGET_SCHEMA":"",
                      "CACHE_DIR":".cache",
-                     "THICK_MODE":"",  // 可选：设置为 "1" 以启用 thick 模式
-                     "ORACLE_CLIENT_LIB_DIR":"" // 可选：如果使用 thick 模式并且想要设置非默认的客户端库目录
+                     "ORACLE_CLIENT_LIB_DIR":"" // 可选：Oracle Client 库不在系统库路径中时的目录（见 Thick 模式）
                   }
             }
          }
@@ -338,15 +332,13 @@ ORDERS 表与哪些表有关联？
 - 跨不同环境更具可移植性
 
 ### Thick 模式
-如需高级 Oracle 功能或更高性能，可启用 thick 模式：
-- 使用 Docker（推荐）：在 Docker 环境变量中设置 `THICK_MODE=1`
-- 本地安装时：导出 `THICK_MODE=1` 环境变量，并确保已安装与系统架构和数据库版本兼容的 Oracle Client 库
+Thin 模式不支持 Oracle 本地网络加密（NNE）和校验。若数据库的 `sqlnet.ora` 将 `SQLNET.ENCRYPTION_SERVER`
+或 `SQLNET.CRYPTO_CHECKSUM_SERVER` 设为 `REQUIRED`，Thin 模式会被拒绝（DPY-3001）。此时服务器会自动切换到
+thick 模式：启动时先以 thin 模式登录一次，若数据库因 NNE 拒绝，则加载 Oracle Client 库并以 thick 模式继续。
+`CACHE_DIR` 中的 `thick_mode` 文件会记住这一点，下次启动直接使用 thick 模式。没有强制指定模式的设置。
 
-您可以使用 `ORACLE_CLIENT_LIB_DIR` 环境变量指定 Oracle Client 库的自定义位置。这在以下情况下特别有用：
-- Oracle Client 库安装在非标准位置
-- 需要在同一系统上使用多个 Oracle Client 版本
-- 没有管理员权限将 Oracle Client 安装在标准位置
-- 需要特定的 Oracle Client 版本以兼容某些数据库功能
+Thick 模式需要系统库路径中的 Oracle Client 库（Instant Client Basic；Linux 上通过 `ldconfig` 或
+`LD_LIBRARY_PATH`）。若库位于其他位置（例如 macOS），请将 `ORACLE_CLIENT_LIB_DIR` 设为该目录。
 
 注意：使用 Docker 时无需担心 Oracle Client 库的安装，容器已包含（Oracle Instant Client v23.7）。该容器支持 19c 至 23ai 版本的 Oracle 数据库，兼容 linux/arm64 和 linux/amd64 架构。
 
