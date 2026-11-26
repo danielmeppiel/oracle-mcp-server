@@ -62,6 +62,9 @@ class DatabaseConnector:
         # thread, and enough waiters would leave none for the holders to finish
         # on and give their connection back.
         self._free_connections = asyncio.Semaphore(POOL_MAX)
+        # Hand-backs of connections whose caller was cancelled while they were
+        # acquired, kept referenced until they are done.
+        self._handing_back: Set[asyncio.Task] = set()
         self._executor = (
             ThreadPoolExecutor(max_workers=POOL_MAX, thread_name_prefix="oracle-thick")
             if use_thick_mode
@@ -113,17 +116,36 @@ class DatabaseConnector:
             await self.initialize_pool()
             
         await self._free_connections.acquire()
+        # The acquire runs on even if the caller is cancelled (an MCP request
+        # aborted mid-way): a Thick acquire cannot be stopped in its thread,
+        # and a Thin one cut off half-way may have taken a connection already.
+        # What it brings then goes back to the pool, and so does the slot.
+        acquiring = asyncio.ensure_future(self._call(self._pool.acquire))
         try:
-            return await self._call(self._pool.acquire)
+            return await asyncio.shield(acquiring)
+        except asyncio.CancelledError:
+            acquiring.add_done_callback(self._hand_back)
+            raise
         except Exception as e:
             self._free_connections.release()
             print(f"Error acquiring connection from pool: {e}", file=sys.stderr)
             raise
 
+    def _hand_back(self, acquiring: asyncio.Future) -> None:
+        """Return what an acquire brought after its caller was cancelled."""
+        if acquiring.cancelled() or acquiring.exception() is not None:
+            self._free_connections.release()
+            return
+        task = asyncio.ensure_future(self._close_connection(acquiring.result()))
+        self._handing_back.add(task)
+        task.add_done_callback(self._handing_back.discard)
+
     async def _close_connection(self, conn):
         """Return connection to the pool"""
         try:
-            await self._call(self._pool.release, conn)
+            # Shielded like the acquire: a caller cancelled now still returns
+            # the connection, it only stops waiting for that.
+            await asyncio.shield(self._call(self._pool.release, conn))
         except Exception as e:
             print(f"Error releasing connection to pool: {e}", file=sys.stderr)
         finally:
