@@ -15,8 +15,11 @@ mode within the same start.
 
 The connection's cache directory remembers a server that needs Thick mode, so
 the next process for it goes straight there instead of failing a login first.
+The switch logs the driver's refusal once, so the pod log tells why a process
+runs in Thick mode.
 """
 
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -25,23 +28,24 @@ import oracledb
 THICK_MODE_MARKER = "thick_mode"
 
 
-def needs_thick_mode(error: BaseException) -> bool:
-    """Whether a failed Thin login means the server insists on NNE or checksumming.
+def nne_refusal(error: BaseException) -> Optional[BaseException]:
+    """The error in ``error``'s chain saying the server insists on NNE, or None.
 
-    python-oracledb reports it as DPY-3001, as the cause of the DPY-6005 of the
-    failed connect. A listener that refuses the negotiation instead answers
-    ORA-12660 (DPY-6000 "Similar to ORA-12660"). DPY-4011, which
-    python-oracledb 2 gave for it, is left out: it also stands for a server
-    that drops connections under load, which Thick mode would not cure.
+    NNE here includes checksumming. python-oracledb reports it as DPY-3001,
+    the cause of the DPY-6005 of the failed connect. A listener that refuses
+    the negotiation answers ORA-12660 instead (DPY-6000 "Similar to
+    ORA-12660"). DPY-4011, which python-oracledb 2 gave for it, is left out:
+    it also stands for a server that drops connections under load, which
+    Thick mode would not cure.
     """
     current: Optional[BaseException] = error
     while current is not None:
         detail = current.args[0] if current.args else None
         code = getattr(detail, "full_code", None)
         if code == "DPY-3001" or "ORA-12660" in str(current):
-            return True
+            return current
         current = current.__cause__
-    return False
+    return None
 
 
 def choose_thick_mode(
@@ -61,8 +65,16 @@ def choose_thick_mode(
             oracledb.connect(connection_string).close()
             return False
         except oracledb.Error as e:
-            if not needs_thick_mode(e):
+            refusal = nne_refusal(e)
+            if refusal is None:
                 raise
+            # The driver's words only: code and reason, never the address or
+            # the login, which the connection string carries.
+            reason = str(refusal).splitlines()[0]
+            print(
+                f"Thin mode refused ({reason}), switching to Thick mode",
+                file=sys.stderr,
+            )
         marker.touch()
     oracledb.init_oracle_client(lib_dir=lib_dir)
     return True

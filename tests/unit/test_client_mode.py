@@ -8,7 +8,7 @@ from db_context import client_mode
 from db_context.client_mode import (
     THICK_MODE_MARKER,
     choose_thick_mode,
-    needs_thick_mode,
+    nne_refusal,
 )
 
 
@@ -65,13 +65,13 @@ class _Closable:
 
 
 def test_dpy_3001_behind_the_failed_connect_needs_thick_mode():
-    assert needs_thick_mode(_nne_refused())
+    refusal = nne_refusal(_nne_refused())
+    assert refusal.args[0].full_code == "DPY-3001"
 
 
 def test_listener_refusing_like_ora_12660_needs_thick_mode():
-    assert needs_thick_mode(
-        _error(errors.ERR_LISTENER_REFUSED_CONNECTION, error_code="12660")
-    )
+    error = _error(errors.ERR_LISTENER_REFUSED_CONNECTION, error_code="12660")
+    assert nne_refusal(error) is error
 
 
 @pytest.mark.parametrize(
@@ -84,7 +84,7 @@ def test_listener_refusing_like_ora_12660_needs_thick_mode():
     ids=["wrong password", "DPY-4011", "unknown service"],
 )
 def test_other_failures_stay_thin(error):
-    assert not needs_thick_mode(error)
+    assert nne_refusal(error) is None
 
 
 def test_server_without_nne_stays_thin(monkeypatch, tmp_path):
@@ -95,12 +95,20 @@ def test_server_without_nne_stays_thin(monkeypatch, tmp_path):
     assert not (tmp_path / THICK_MODE_MARKER).exists()
 
 
-def test_server_demanding_nne_switches_to_thick_and_remembers(monkeypatch, tmp_path):
+def test_server_demanding_nne_switches_to_thick_and_remembers(
+    monkeypatch, tmp_path, capsys
+):
     driver = _Driver(monkeypatch, connect_error=_nne_refused())
 
-    assert choose_thick_mode("u/p@db:1521/svc", tmp_path, "/opt/ic") is True
+    dsn = "u/secret@db.example:1521/svc"
+    assert choose_thick_mode(dsn, tmp_path, "/opt/ic") is True
     assert driver.thick_lib_dirs == ["/opt/ic"]
     assert (tmp_path / THICK_MODE_MARKER).exists()
+    # Why, once, in the driver's words, and nothing of the connection string.
+    log = capsys.readouterr().err
+    assert log.count("switching to Thick mode") == 1
+    assert "(DPY-3001: Native Network Encryption" in log
+    assert "secret" not in log and "db.example" not in log
 
 
 def test_remembered_thick_server_skips_the_thin_login(monkeypatch, tmp_path):

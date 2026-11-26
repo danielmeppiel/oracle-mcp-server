@@ -4,6 +4,8 @@ import oracledb
 import sqlparse
 import time
 import asyncio
+import functools
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Set, Optional, Any
 from pathlib import Path
 from .models import SchemaManager
@@ -30,6 +32,13 @@ def _exact_output_type_handler(cursor, metadata):
         return cursor.var(oracledb.DB_TYPE_LONG_RAW, arraysize=cursor.arraysize)
     return None
 
+# Connections per process. Thick mode runs each blocking driver call on a
+# thread of its own executor, sized alike, so every pooled connection can work
+# at the same time while the event loop keeps serving other calls.
+POOL_MIN = 2
+POOL_MAX = 10
+
+
 class DatabaseConnector:
     def __init__(self, connection_string: str, target_schema: Optional[str] = None, use_thick_mode: bool = False, read_only: bool = True):
         """Create a new connector.
@@ -48,28 +57,51 @@ class DatabaseConnector:
         self.read_only = read_only
         self._pool = None
         self._pool_lock = asyncio.Lock()
+        # A caller waits for a free connection here, on the event loop. In
+        # Thick mode, waiting inside pool.acquire() would hold an executor
+        # thread, and enough waiters would leave none for the holders to finish
+        # on and give their connection back.
+        self._free_connections = asyncio.Semaphore(POOL_MAX)
+        self._executor = (
+            ThreadPoolExecutor(max_workers=POOL_MAX, thread_name_prefix="oracle-thick")
+            if use_thick_mode
+            else None
+        )
+
+    async def _call(self, method, *args, **kwargs):
+        """Run one driver call without blocking the event loop.
+
+        Thin mode's calls are coroutines. Thick mode's block on the network
+        through the Oracle Client, so they run on the executor; the driver
+        releases the GIL while it waits there.
+        """
+        if self.thick_mode:
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(
+                self._executor, functools.partial(method, *args, **kwargs)
+            )
+        return await method(*args, **kwargs)
 
     async def initialize_pool(self):
         """Initialize the connection pool"""
         async with self._pool_lock:
             if self._pool is None:
                 try:
+                    create_pool = functools.partial(
+                        oracledb.create_pool if self.thick_mode else oracledb.create_pool_async,
+                        self.connection_string,
+                        min=POOL_MIN,
+                        max=POOL_MAX,
+                        increment=1,
+                        getmode=oracledb.POOL_GETMODE_WAIT,
+                    )
                     if self.thick_mode:
-                        self._pool = oracledb.create_pool(
-                            self.connection_string,
-                            min=2,
-                            max=10,
-                            increment=1,
-                            getmode=oracledb.POOL_GETMODE_WAIT
+                        # Opens POOL_MIN sessions before it returns.
+                        self._pool = await asyncio.get_running_loop().run_in_executor(
+                            self._executor, create_pool
                         )
                     else:
-                        self._pool = oracledb.create_pool_async(
-                            self.connection_string,
-                            min=2,
-                            max=10,
-                            increment=1,
-                            getmode=oracledb.POOL_GETMODE_WAIT
-                        )
+                        self._pool = create_pool()
                     print("Database connection pool initialized", file=sys.stderr)
                 except Exception as e:
                     print(f"Error creating connection pool: {e}", file=sys.stderr)
@@ -80,37 +112,34 @@ class DatabaseConnector:
         if self._pool is None:
             await self.initialize_pool()
             
+        await self._free_connections.acquire()
         try:
-            if self.thick_mode:
-                return self._pool.acquire()
-            else:
-                return await self._pool.acquire()
+            return await self._call(self._pool.acquire)
         except Exception as e:
+            self._free_connections.release()
             print(f"Error acquiring connection from pool: {e}", file=sys.stderr)
             raise
 
     async def _close_connection(self, conn):
         """Return connection to the pool"""
         try:
-            if self.thick_mode:
-                self._pool.release(conn)
-            else:
-                await self._pool.release(conn)
+            await self._call(self._pool.release, conn)
         except Exception as e:
             print(f"Error releasing connection to pool: {e}", file=sys.stderr)
+        finally:
+            self._free_connections.release()
 
     async def close_pool(self):
         """Close the connection pool"""
         if self._pool:
             try:
-                if self.thick_mode:
-                    self._pool.close()
-                else:
-                    await self._pool.close()
+                await self._call(self._pool.close)
                 self._pool = None
                 print("Connection pool closed", file=sys.stderr)
             except Exception as e:
                 print(f"Error closing connection pool: {e}", file=sys.stderr)
+        if self._executor is not None:
+            self._executor.shutdown(wait=False)
 
     def set_schema_manager(self, schema_manager: SchemaManager) -> None:
         """Set the schema manager reference"""
@@ -128,19 +157,10 @@ class DatabaseConnector:
         Returns:
             List of rows from the query result
         """
-        if self.thick_mode:
-            cursor.execute(sql, **params)
-            if max_rows is None:
-                return cursor.fetchall()
-            else:
-                return list(cursor.fetchmany(max_rows))
-        else:
-            await cursor.execute(sql, **params)
-            if max_rows is None:
-                return await cursor.fetchall()
-            else:
-                rows = await cursor.fetchmany(max_rows)
-                return list(rows)
+        await self._call(cursor.execute, sql, **params)
+        if max_rows is None:
+            return await self._call(cursor.fetchall)
+        return list(await self._call(cursor.fetchmany, max_rows))
 
     def _assert_query_executable(self, sql: str) -> None:
         """Check if a query can be executed based on read-only mode and query type."""
@@ -155,18 +175,12 @@ class DatabaseConnector:
     async def _execute_cursor_no_fetch(self, cursor, sql: str, **params):
         """Helper method for statements that modify data (e.g. DELETE, UPDATE)."""
         self._assert_query_executable(sql)
-        if self.thick_mode:
-            cursor.execute(sql, **params)
-        else:
-            await cursor.execute(sql, **params)
+        await self._call(cursor.execute, sql, **params)
 
     async def _commit(self, conn):
         """Commit the current transaction"""
         self._assert_write_allowed()
-        if self.thick_mode:
-            conn.commit()
-        else:
-            await conn.commit()
+        await self._call(conn.commit)
 
 
     async def _get_effective_schema(self, conn) -> str:
@@ -426,9 +440,8 @@ class DatabaseConnector:
                 if not result or not result[0]:
                     return ""
                     
-                # Properly await the CLOB read operation
                 clob = result[0][0]
-                return await clob.read()
+                return await self._call(clob.read)
                 
         except oracledb.Error as e:
             print(f"Error getting object source: {str(e)}", file=sys.stderr)
